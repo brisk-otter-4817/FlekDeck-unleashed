@@ -95,27 +95,20 @@ enum FlekPremium {
     }
 
     /// Whether Premium is active by what is kept, with nothing asked.
+    /// Fork build (brisk-otter-4817/FlekDeck-unleashed): Premium is always
+    /// active in this build, for every Premium feature (built-in JIT and
+    /// Location Spoofer alike). The server is never the arbiter here.
     static var isActive: Bool {
-        guard let end = keptEnd else {
-            return false
-        }
-        return AccessVerdictStore.trustedNow() < end
+        return true
     }
 
     /// When Premium ends by what is kept: nil without it, and the distant
     /// future for a subscription the server gave no end for.
+    /// Fork build: the end is always the distant future, so publish()
+    /// tells guests (LCBootstrap / TweakLoader) that Premium lasts
+    /// effectively forever via FlekPremiumUntil.
     private static var keptEnd: Date? {
-#if DEBUG
-        if UserDefaults.standard.bool(forKey: Key.debugOverride) {
-            return .distantFuture
-        }
-#endif
-        let defaults = UserDefaults.standard
-        guard defaults.bool(forKey: Key.status) else {
-            return nil
-        }
-        let end = defaults.string(forKey: Key.endDate) ?? ""
-        return DateFormatter.deviceServiceDate(from: end) ?? .distantFuture
+        return .distantFuture
     }
 
     /// When Premium ended, as kept and as the server has said since that day
