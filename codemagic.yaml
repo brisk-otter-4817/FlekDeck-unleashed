@@ -1,0 +1,787 @@
+# Codemagic build for the all-Premium FlekDeck fork.
+# Mirrors .github/workflows/build-freejit.yml step for step (same embedded
+# patches, same ad-hoc archive, same ldid entitlement pass, same IPA name),
+# for use when GitHub's xcode-27 runners cannot be allocated.
+# Our own Premium unlock is NOT a build-time patch: it is committed in
+# LiveContainerSwiftUI/FlekStore/Models/FlekPremium.swift (commit ffca081).
+workflows:
+  flekdeck-all-premium:
+    name: FlekDeck (all Premium + free JIT kit)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    environment:
+      xcode: 27.1
+    scripts:
+      - name: Init submodules
+        script: git submodule update --init --recursive
+      - name: Select Xcode 27.1 if present
+        script: |
+          ls /Applications | grep -i xcode || true
+          if [ -d /Applications/Xcode-27.1.app ]; then sudo xcode-select -s /Applications/Xcode-27.1.app; fi
+          xcodebuild -version
+      - name: Apply free-JIT patch (embedded, self-contained)
+        script: |
+          set -eu
+          # Self-contained: the patch is embedded below and written to /tmp at run
+          # time, so your fork does NOT need a patches/ directory. If your fork
+          # already carries the free-JIT changes in its source, nothing is applied.
+          # If the source is in an unrecognized state (upstream moved things), the
+          # step fails loudly instead of risking a half-patched build.
+          gate_files=(
+            LiveContainer/LCBootstrap.m
+            LiveContainerSwiftUI/FlekDeck/Settings/FlekJITSetup.swift
+            LiveContainerSwiftUI/FlekDeck/Settings/FlekBuiltInJITSection.swift
+          )
+          for f in "${gate_files[@]}"; do
+            test -f "$f" || { echo "FATAL: expected $f not found â€” upstream restructured the source; re-do the patch (kit README)"; exit 1; }
+          done
+          has() { grep -qF -- "$2" "$1"; }
+          gated=0; patched=0
+          if has LiveContainer/LCBootstrap.m 'FlekJIT needs Premium' \
+             || has LiveContainerSwiftUI/FlekDeck/Settings/FlekJITSetup.swift 'try await ensurePremium()' \
+             || has LiveContainerSwiftUI/FlekDeck/Settings/FlekBuiltInJITSection.swift 'isPremium = FlekPremium.isActive'; then
+            gated=1
+          fi
+          if has LiveContainer/LCBootstrap.m 'Built-in JIT is a Premium feature upstream'; then
+            patched=1
+          fi
+          if [ "$gated" = 1 ] && [ "$patched" = 1 ]; then
+            echo "FATAL: mixed state â€” some Premium gates remain while fork patch markers are present; sort the source out and re-run"; exit 1
+          fi
+          if [ "$gated" = 1 ]; then
+            cat > /tmp/free-jit.patch <<'FREE_JIT_PATCH_EOF'
+          diff --git a/LiveContainer/LCBootstrap.m b/LiveContainer/LCBootstrap.m
+          index 78ab71d..ff65889 100644
+          --- a/LiveContainer/LCBootstrap.m
+          +++ b/LiveContainer/LCBootstrap.m
+          @@ -251,22 +251,8 @@ static void LCWatchForJITHelperDone(void) {
+           }
+ 
+           static NSString *enableJITWithStikJIT(NSString *docPath) {
+          -    // Built-in JIT is a Premium feature: the app says how long Premium lasts,
+          -    // or that it has just confirmed it for this launch. The app asks the same
+          -    // before a launch from the home screen, but not every launch starts
+          -    // there â€” a link opened in another guest leads straight here. Ahead of
+          -    // everything else, so that a launch that is refused sets nothing up and
+          -    // is told why, whatever else it lacks.
+          -    {
+          -        NSUserDefaults *shared = NSUserDefaults.lcSharedDefaults;
+          -        NSTimeInterval clock = NSDate.date.timeIntervalSince1970;
+          -        // The latest the clock has been seen at stands in for one wound back.
+          -        NSTimeInterval now = MAX(clock, [shared doubleForKey:@"FSAccessClockHighWaterMark"]);
+          -        BOOL justConfirmed = fabs(clock - [shared doubleForKey:@"FlekPremiumConfirmedAt"]) < 60;
+          -        if (!justConfirmed && [shared doubleForKey:@"FlekPremiumUntil"] <= now) {
+          -            return @"FlekJIT needs Premium. Open FlekDeck to renew Premium, or choose StikDebug in Settings â€º JIT, which is free.";
+          -        }
+          -    }
+          +    // Built-in JIT is a Premium feature upstream; this fork build removes the
+          +    // subscription gate so the built-in enabler works without Premium.
+ 
+               __block NSError *error;
+               NSExtension *ext = [NSExtension extensionWithIdentifier:LCSharedUtils.liveProcessBundleIdentifier error:&error];
+          diff --git a/LiveContainerSwiftUI/FlekDeck/Settings/FlekBuiltInJITSection.swift b/LiveContainerSwiftUI/FlekDeck/Settings/FlekBuiltInJITSection.swift
+          index 9925c1f..37aae13 100644
+          --- a/LiveContainerSwiftUI/FlekDeck/Settings/FlekBuiltInJITSection.swift
+          +++ b/LiveContainerSwiftUI/FlekDeck/Settings/FlekBuiltInJITSection.swift
+          @@ -52,8 +52,9 @@ struct FlekBuiltInJITSection: View {
+               /// this reads a file.
+               @State private var pairingMadeOnDevice = false
+               /// By what is kept, from the start, so that the steps are not preceded by
+          -    /// a glimpse of the offer.
+          -    @State private var isPremium = FlekPremium.isActive
+          +    /// a glimpse of the offer. Always true in this fork build: built-in JIT
+          +    /// is free here.
+          +    @State private var isPremium = true
+               /// While the server is asked about Premium.
+               @State private var isCheckingPremium = false
+               @State private var showsPremiumSheet = false
+          @@ -146,7 +147,7 @@ struct FlekBuiltInJITSection: View {
+                           // be applied to every row, and so run once per row.
+                           .onAppear {
+                               pairingMadeOnDevice = FlekBuiltInJIT.isPairingFileMadeOnDevice
+          -                    isPremium = FlekPremium.isActive
+          +                    isPremium = true
+                               if readiness == .unchecked, readyAt > 0, pairingFileFound {
+                                   readiness = .ready
+                               }
+          @@ -304,28 +305,12 @@ struct FlekBuiltInJITSection: View {
+                   .padding(.vertical, 2)
+               }
+ 
+          -    /// Runs `proceed` once Premium is settled, with the server where nothing
+          -    /// kept says yes: it may have been got a moment ago. Without Premium the
+          -    /// offer takes the steps' place, and says how to get it.
+          +    /// Runs `proceed` once Premium is settled â€” which in this fork build it
+          +    /// always is: built-in JIT is free here, so no confirmation is asked for
+          +    /// and nothing takes the steps' place.
+               private func withPremium(_ proceed: @escaping () -> Void) {
+          -        guard !isCheckingPremium else {
+          -            return
+          -        }
+          -        isCheckingPremium = true
+          -        Task {
+          -            let answer = await FlekPremium.confirm()
+          -            isCheckingPremium = false
+          -            switch answer {
+          -            case .active:
+          -                isPremium = true
+          -                proceed()
+          -            case .inactive:
+          -                isPremium = false
+          -                showsPremiumSheet = true
+          -            case .unconfirmed:
+          -                show("lc.flek.jit.premium.unconfirmed".loc)
+          -            }
+          -        }
+          +        isPremium = true
+          +        proceed()
+               }
+ 
+               // MARK: 1. Pairing file
+          @@ -493,16 +478,10 @@ struct FlekBuiltInJITSection: View {
+                   }
+               }
+ 
+          -    /// What is kept about Premium, and the server's word where that says no,
+          -    /// unless nothing here could be used with it either.
+          +    /// What is kept about Premium â€” always active in this fork build, where
+          +    /// built-in JIT is free, so the server is never asked from here.
+               private func refreshPremium() async {
+          -        isPremium = FlekPremium.isActive
+          -        guard !isPremium, FlekBuiltInJIT.blocker == nil else {
+          -            return
+          -        }
+          -        if await FlekPremium.refresh() == true {
+          -            isPremium = true
+          -        }
+          +        isPremium = true
+               }
+ 
+               /// A pairing file is a property list whatever it is called; iloader and
+          diff --git a/LiveContainerSwiftUI/FlekDeck/Settings/FlekJITSetup.swift b/LiveContainerSwiftUI/FlekDeck/Settings/FlekJITSetup.swift
+          index ea48707..8e842c3 100644
+          --- a/LiveContainerSwiftUI/FlekDeck/Settings/FlekJITSetup.swift
+          +++ b/LiveContainerSwiftUI/FlekDeck/Settings/FlekJITSetup.swift
+          @@ -277,9 +277,8 @@ enum FlekJITSetup {
+                   }
+                   // Only of a setup there is: one never started is still the invitation
+                   // to start, and what that takes is said where it is started.
+          -        if !FlekPremium.isActive {
+          -            return .needsPremium
+          -        }
+          +        // (Upstream returns .needsPremium without Premium; this fork build
+          +        // treats built-in JIT as free.)
+                   let steps = [
+                       hasFile,
+                       // Another app's VPN where FlekDeck has none, and not to be seen.
+          @@ -323,8 +322,10 @@ enum FlekJITSetup {
+                   if let blocker = FlekBuiltInJIT.blocker {
+                       throw NotReady(message: blocker)
+                   }
+          -        // Ahead of the setup: without Premium there is none to send anyone to.
+          -        try await ensurePremium()
+          +        // Premium gate removed in this fork build: built-in JIT is free here.
+          +        // Still publish the (empty) state so a guest starting on its own has
+          +        // whatever the app group holds, as upstream does.
+          +        FlekPremium.publish()
+                   // Another FlekDeck uses the primary one's pairing file, which it
+                   // cannot see.
+                   if DataManager.shared.model.multiLCStatus == 0, !FlekBuiltInJIT.hasPairingFile {
+          @@ -378,20 +379,7 @@ enum FlekJITSetup {
+                   NotReady(message: key.loc, messageWhileWaiting: "\(key).waiting".loc)
+               }
+ 
+          -    /// Built-in JIT is used with Premium only, at every launch and not just
+          -    /// while it is being set up: Premium bought for a day would otherwise set
+          -    /// up JIT for good.
+          -    @MainActor
+          -    private static func ensurePremium() async throws {
+          -        // What a guest goes by where it starts without this having been asked.
+          -        FlekPremium.publish()
+          -        switch await FlekPremium.confirm() {
+          -        case .active:
+          -            FlekPremium.noteConfirmedForLaunch()
+          -        case .inactive:
+          -            throw NotReady(title: "lc.flek.jit.premium.title".loc, message: "lc.flek.jit.premium.needed".loc)
+          -        case .unconfirmed:
+          -            throw NotReady(title: "lc.flek.jit.premium.title".loc, message: "lc.flek.jit.premium.unconfirmed".loc)
+          -        }
+          -    }
+          +    // ensurePremium() was removed by the free-JIT fork patch: the built-in
+          +    // enabler no longer requires Premium in this build. The enum case
+          +    // Standing.needsPremium is kept so FlekGeneralView still compiles.
+           }
+          FREE_JIT_PATCH_EOF
+            git apply --check /tmp/free-jit.patch \
+              || { echo "FATAL: free-jit patch no longer applies â€” upstream moved the code; re-generate it (kit README, Upgrading section)"; exit 1; }
+            git apply /tmp/free-jit.patch
+            echo "free-JIT patch applied"
+          elif [ "$patched" = 1 ]; then
+            echo "fork already carries the free-JIT changes â€” nothing to apply"
+          else
+            echo "FATAL: neither upstream Premium gates nor fork patch markers found â€” unrecognized source; re-do the patch (kit README)"; exit 1
+          fi
+      - name: Apply SideStore-certificate patch (embedded, self-contained)
+        script: |
+          set -eu
+          # Self-contained: the patch is embedded below and written to /tmp at run
+          # time. It wires LiveContainer's dormant SideStore-certificate engine back
+          # into the Flek settings UI: a card on General that asks SideStore/AltStore
+          # to hand over the free-account certificate it signed this FlekDeck with â€”
+          # and it consumes the flekdeck://certificate callback link directly in
+          # LCTabView, so the certificate is stored even when the handoff returns
+          # while Settings (a full-screen cover) is not mounted. The engine itself
+          # (importCertificateFromSideStore, the keychain read, the URL callback) is
+          # already in the source â€” upstream only dropped the button and left the
+          # link parked for a settings page that FlekDeck mounts only while open.
+          gate_files=(
+            LiveContainerSwiftUI/FlekDeck/Settings/FlekGeneralView.swift
+            LiveContainerSwiftUI/Views/Settings/LCSettingsView.swift
+            LiveContainerSwiftUI/Views/LCTabView.swift
+            Resources/Localizable.xcstrings
+          )
+          for f in "${gate_files[@]}"; do
+            test -f "$f" || { echo "FATAL: expected $f not found â€” upstream restructured the source; re-do the patch (kit README)"; exit 1; }
+          done
+          has() { grep -qF -- "$2" "$1"; }
+          engine=0; patched=0; patched_v1=0
+          if has LiveContainerSwiftUI/Views/Settings/LCSettingsView.swift 'func importCertificateFromSideStore()'; then
+            engine=1
+          fi
+          if has LiveContainerSwiftUI/FlekDeck/Settings/FlekGeneralView.swift 'var onImportFromStore: (() -> Void)?' \
+             && has LiveContainerSwiftUI/Views/LCTabView.swift 'storeCertificateFromLink'; then
+            patched=1
+          fi
+          if has LiveContainerSwiftUI/FlekDeck/Settings/FlekGeneralView.swift 'var onImportFromStore: (() -> Void)?'; then
+            patched_v1=1
+          fi
+          # The patch wires UI to the engine without touching it, so a patched tree
+          # still carries the engine: engine+markers is the normal patched state,
+          # and engine alone is the pristine one. Only an engine gone from a tree
+          # that still has the UI markers is a mixed state â€” wiring with nothing to
+          # wire to.
+          if [ "$engine" = 0 ]; then
+            echo "FATAL: the SideStore certificate engine importCertificateFromSideStore is gone from LCSettingsView â€” upstream restructured or removed it; re-do the patch (kit README)"; exit 1
+          fi
+          if [ "$patched" = 1 ]; then
+            echo "fork already carries the SideStore certificate card and callback consumption â€” nothing to apply"
+          elif [ "$patched_v1" = 1 ]; then
+            echo "FATAL: this fork carries the v1 revision of the SideStore-certificate patch (the card, but without the callback being consumed in LCTabView). That revision loses the certificate when the store hands it back while Settings is closed. Either commit nothing and let this step apply the current patch, or re-generate: git checkout -- the four files and git apply the new patches/sidestore-cert.patch (kit README, Upgrading section)"; exit 1
+          else
+            cat > /tmp/sidestore-cert.patch <<'SIDESTORE_CERT_PATCH_EOF'
+          diff --git a/LiveContainerSwiftUI/FlekDeck/Settings/FlekGeneralView.swift b/LiveContainerSwiftUI/FlekDeck/Settings/FlekGeneralView.swift
+          index 2f176d1..818762f 100644
+          --- a/LiveContainerSwiftUI/FlekDeck/Settings/FlekGeneralView.swift
+          +++ b/LiveContainerSwiftUI/FlekDeck/Settings/FlekGeneralView.swift
+          @@ -48,6 +48,11 @@ struct FlekGeneralView<JITPage: View>: View {
+               let managesCertificate: Bool
+               /// Forgets the stored certificate. The page asks first.
+               let onRemoveCertificate: () -> Void
+          +    /// Asks the store that installed this FlekDeck â€” SideStore or AltStore â€”
+          +    /// to hand over the free-account certificate it keeps, the way
+          +    /// LiveContainer takes one. Nil where there is no store to ask, and the
+          +    /// row for it is hidden.
+          +    var onImportFromStore: (() -> Void)? = nil
+               /// Where "Set Up JIT" leads: the JIT category's own page.
+               @ViewBuilder let jitPage: () -> JITPage
+ 
+          @@ -159,6 +164,9 @@ struct FlekGeneralView<JITPage: View>: View {
+                               setupCard
+                           }
+                           certificateCard
+          +                if showsImportFromStore {
+          +                    importFromStoreCard
+          +                }
+                           NavigationLink {
+                               jitPage()
+                           } label: {
+          @@ -407,6 +415,59 @@ struct FlekGeneralView<JITPage: View>: View {
+                   }
+               }
+ 
+          +    /// The store that installed this FlekDeck, where that was SideStore or
+          +    /// AltStore â€” the two that keep the certificate a free Apple ID signed
+          +    /// this FlekDeck with, which the card below asks them to hand over.
+          +    /// Nil for any other installer, and the card is hidden.
+          +    private var importStoreName: String? {
+          +        switch LCUtils.store() {
+          +        case .SideStore: return "SideStore"
+          +        case .AltStore: return "AltStore"
+          +        default: return nil
+          +        }
+          +    }
+          +
+          +    /// Whether the card that asks the store can be shown: there is one to ask,
+          +    /// this copy manages its own certificate, and this build can use one at
+          +    /// all. LiveContainer shows the same row wherever its store check passes;
+          +    /// the last condition is FlekDeck's own, since a build that cannot sign
+          +    /// has no use for what the store would hand back.
+          +    private var showsImportFromStore: Bool {
+          +        onImportFromStore != nil && importStoreName != nil
+          +            && managesCertificate && LCProvisioningProfile.isAppDevelopmentSigned
+          +    }
+          +
+          +    /// Asking the store that installed this FlekDeck for the certificate it
+          +    /// keeps, rather than exporting a .p12 by hand. It appears beside the
+          +    /// import page's card â€” both ways are open â€” and again once a certificate
+          +    /// is imported, as the refresh it is then: a store's certificate runs
+          +    /// out with the sideload's week, and the store's own refresh hands back
+          +    /// one valid again.
+          +    ///
+          +    /// The engine is LiveContainer's own, left over from FlekDeck's fork of
+          +    /// it: a build-in SideStore is read from the keychain directly, and any
+          +    /// SideStore or AltStore is asked through its URL scheme, handing the
+          +    /// certificate back through the flekdeck://certificate link this app
+          +    /// already opens.
+          +    private var importFromStoreCard: some View {
+          +        let storeName = importStoreName ?? ""
+          +        return Button {
+          +            onImportFromStore?()
+          +        } label: {
+          +            FlekSetupOption(
+          +                icon: .symbol("arrow.down.circle.fill", .green),
+          +                title: (sharedModel.isCertificateImported
+          +                        ? "lc.settings.refreshCertificateFromStore %@"
+          +                        : "lc.settings.importCertificateFromStore %@").localizeWithFormat(storeName),
+          +                subtitle: "lc.flek.certImport.store.desc %@".localizeWithFormat(storeName),
+          +                tray: {
+          +                    FlekSetupPoints(points: ["lc.flek.certImport.store.point1".loc])
+          +                }
+          +            )
+          +        }
+          +        .buttonStyle(FlekCardPressStyle())
+          +    }
+          +
+               private func certificateOption<Tray: View>(
+                   isDimmed: Bool = false,
+                   showsChevron: Bool = false,
+          diff --git a/LiveContainerSwiftUI/Views/LCTabView.swift b/LiveContainerSwiftUI/Views/LCTabView.swift
+          index 014e813..b7884a6 100644
+          --- a/LiveContainerSwiftUI/Views/LCTabView.swift
+          +++ b/LiveContainerSwiftUI/Views/LCTabView.swift
+          @@ -187,7 +187,19 @@ struct LCTabView: View {
+                       case "livecontainer-launch", "install", "open-web-page", "open-url":
+                           sharedModel.selectedTab = .apps
+                       case "certificate":
+          -                sharedModel.selectedTab = .settings
+          +                // SideStore or AltStore's way back, the certificate in the
+          +                // query. Consumed here rather than parked for the Settings
+          +                // page: FlekDeck's Settings is a full-screen cover mounted
+          +                // only while it is open, and the handoff from the store
+          +                // arrives exactly when it is not â€” the app backgrounded for
+          +                // the store, or was killed and is cold-launching on this
+          +                // link. Parking the link for a page that is not mounted
+          +                // loses the certificate, and nothing tells the user but the
+          +                // launch-time JIT-less error. Storing it here also covers
+          +                // the copy LiveContainer takes from a built-in SideStore,
+          +                // which imports in Settings while the app stays frontmost.
+          +                storeCertificateFromLink(url)
+          +                return
+                       case "udid", "device-registered":
+                           // The UDID profile's way back: the server that took the device's
+                           // answer redirects here, and the device is asked for. FlekSt0re's
+          @@ -209,6 +221,31 @@ struct LCTabView: View {
+                   sharedModel.deepLink = url
+               }
+ 
+          +    /// What `flekdeck://certificate?cert=â€¦&password=â€¦` hands back, stored the
+          +    /// way every other import stores it. The Settings page keeps a handler of
+          +    /// its own for links that arrive while it is open, but this one is what
+          +    /// covers the handoff: the page is a cover that is mounted only while
+          +    /// open, and the link arrives exactly when it is not.
+          +    private func storeCertificateFromLink(_ url: URL) {
+          +        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+          +            return
+          +        }
+          +        let queryItems = components.queryItems?.reduce(into: [String: String]()) { $0[$1.name.lowercased()] = $1.value } ?? [:]
+          +        guard let encodedCert = queryItems["cert"]?.removingPercentEncoding,
+          +              let certData = Data(base64Encoded: encodedCert) else {
+          +            return
+          +        }
+          +        let password = queryItems["password"] ?? ""
+          +        LCUtils.appGroupUserDefault.set(certData, forKey: "LCCertificateData")
+          +        LCUtils.appGroupUserDefault.set(password, forKey: "LCCertificatePassword")
+          +        LCUtils.appGroupUserDefault.set(NSDate.now, forKey: "LCCertificateUpdateDate")
+          +        // LCSharedUtils resolves the app group by which apps exist in it; a
+          +        // group chosen that way goes stale when they are removed, so the
+          +        // resolution is cached like every other import caches it.
+          +        UserDefaults.standard.set(LCSharedUtils.appGroupID(), forKey: "LCAppGroupID")
+          +        sharedModel.refreshCertificateStatus()
+          +    }
+          +
+               /// Takes whatever URL is waiting, if this window is in a state to act on it.
+               /// Every window runs this, and the first one through clears the URL, so a
+               /// window that is about to be closed as a duplicate can park a document and
+          diff --git a/LiveContainerSwiftUI/Views/Settings/LCSettingsView.swift b/LiveContainerSwiftUI/Views/Settings/LCSettingsView.swift
+          index bbddee7..f18830e 100644
+          --- a/LiveContainerSwiftUI/Views/Settings/LCSettingsView.swift
+          +++ b/LiveContainerSwiftUI/Views/Settings/LCSettingsView.swift
+          @@ -857,6 +857,10 @@ struct LCSettingsView: View {
+                   FlekGeneralView(
+                       managesCertificate: sharedModel.multiLCStatus != 2,
+                       onRemoveCertificate: { clearCertificate() },
+          +            // SideStore and AltStore only: the engine importCertificateFromSideStore,
+          +            // carried over from LiveContainer. A copy installed any other way has
+          +            // no store to ask, and the card stays hidden.
+          +            onImportFromStore: store == .SideStore || store == .AltStore ? { Task { await importCertificateFromSideStore() } } : nil,
+                       jitPage: { jitPage }
+                   )
+                   .navigationBarTitleDisplayMode(.inline)
+          diff --git a/Resources/Localizable.xcstrings b/Resources/Localizable.xcstrings
+          index bd77146..c66e943 100644
+          --- a/Resources/Localizable.xcstrings
+          +++ b/Resources/Localizable.xcstrings
+          @@ -16373,6 +16373,28 @@
+                   }
+                 }
+               },
+          +    "lc.flek.certImport.store.desc %@" : {
+          +      "extractionState" : "manual",
+          +      "localizations" : {
+          +        "en" : {
+          +          "stringUnit" : {
+          +            "state" : "translated",
+          +            "value" : "Takes the free-account certificate %@ signed this FlekDeck with, so there is nothing to export by hand."
+          +          }
+          +        }
+          +      }
+          +    },
+          +    "lc.flek.certImport.store.point1" : {
+          +      "extractionState" : "manual",
+          +      "localizations" : {
+          +        "en" : {
+          +          "stringUnit" : {
+          +            "state" : "translated",
+          +            "value" : "LiveContainer's own flow, carried over by the fork"
+          +          }
+          +        }
+          +      }
+          +    },
+               "lc.flek.certImport.warning" : {
+                 "extractionState" : "manual",
+                 "localizations" : {
+          SIDESTORE_CERT_PATCH_EOF
+            git apply --check /tmp/sidestore-cert.patch \
+              || { echo "FATAL: sidestore-cert patch no longer applies â€” upstream moved the code; re-generate it (kit README, Upgrading section)"; exit 1; }
+            git apply /tmp/sidestore-cert.patch
+            echo "sidestore-cert patch applied"
+          fi
+      - name: Apply app-group entitlements patch (embedded, self-contained)
+        script: |
+          set -eu
+          # The entitlements files must ask for app groups the runtime can actually
+          # reach after the signing store re-signs the app. The stock files ask for
+          # groups that only work for the original upstream team's own signing,
+          # LiveProcess Release asks for none, and the Share/Launch extensions ask
+          # for none either â€” every extension shares the group the app writes into
+          # (the guest launcher reads the certificate through it; the widget reads
+          # its data the same way). The patch swaps them all to the build variables
+          # that expand to the bare store groups (Release has no team suffix), which
+          # SideStore/AltStore append their team to at install time â€” the same
+          # group.com.SideStore.SideStore.<team> that LCSharedUtils probes.
+          gate_files=(
+            entitlements.xml
+            LiveProcess/LiveProcess.entitlements
+            LiveProcess/LiveProcessRelease.entitlements
+            WidgetExtension/WidgetExtension.entitlements
+            ShareExtension/ShareExtension.entitlements
+            LaunchAppExtension/LaunchAppExtension.entitlements
+          )
+          for f in "${gate_files[@]}"; do
+            test -f "$f" || { echo "FATAL: expected $f not found â€” upstream restructured the source; re-do the patch (kit README)"; exit 1; }
+          done
+          has() { grep -qF -- "$2" "$1"; }
+          hardcoded=0; variables=0
+          if has entitlements.xml 'group.com.SideStore.SideStore.2V7F92VA47'; then
+            hardcoded=1
+          fi
+          if has entitlements.xml 'APP_GROUP_SIDESTORE' \
+             && has LiveProcess/LiveProcessRelease.entitlements 'APP_GROUP_SIDESTORE' \
+             && has WidgetExtension/WidgetExtension.entitlements 'APP_GROUP_SIDESTORE' \
+             && has ShareExtension/ShareExtension.entitlements 'APP_GROUP_SIDESTORE' \
+             && has LaunchAppExtension/LaunchAppExtension.entitlements 'APP_GROUP_SIDESTORE'; then
+            variables=1
+          fi
+          if [ "$variables" = 1 ]; then
+            echo "fork already carries the app-group entitlements fix â€” nothing to apply"
+          elif [ "$hardcoded" = 1 ]; then
+            cat > /tmp/appgroup-entitlements.patch <<'APPGROUP_PATCH_EOF'
+          diff --git a/LiveProcess/LiveProcessRelease.entitlements b/LiveProcess/LiveProcessRelease.entitlements
+          --- a/LiveProcess/LiveProcessRelease.entitlements
+          +++ b/LiveProcess/LiveProcessRelease.entitlements
+          @@ -13,7 +13,10 @@
+           	<key>com.apple.developer.kernel.increased-memory-limit</key>
+           	<true/>
+           	<key>com.apple.security.application-groups</key>
+          -	<array/>
+          +	<array>
+          +		<string>$(APP_GROUP_SIDESTORE)</string>
+          +		<string>$(APP_GROUP_ALTSTORE)</string>
+          +	</array>
+           	<key>get-task-allow</key>
+           	<true/>
+           	<key>keychain-access-groups</key>
+          diff --git a/WidgetExtension/WidgetExtension.entitlements b/WidgetExtension/WidgetExtension.entitlements
+          --- a/WidgetExtension/WidgetExtension.entitlements
+          +++ b/WidgetExtension/WidgetExtension.entitlements
+          @@ -4,8 +4,8 @@
+           <dict>
+           	<key>com.apple.security.application-groups</key>
+           	<array>
+          -		<string>group.com.SideStore.SideStore.2V7F92VA47</string>
+          -		<string>group.com.rileytestut.AltStore.2V7F92VA47</string>
+          +		<string>$(APP_GROUP_SIDESTORE)</string>
+          +		<string>$(APP_GROUP_ALTSTORE)</string>
+           	</array>
+           </dict>
+           </plist>
+          diff --git a/ShareExtension/ShareExtension.entitlements b/ShareExtension/ShareExtension.entitlements
+          --- a/ShareExtension/ShareExtension.entitlements
+          +++ b/ShareExtension/ShareExtension.entitlements
+          @@ -3,6 +3,9 @@
+           <plist version="1.0">
+           <dict>
+           	<key>com.apple.security.application-groups</key>
+          -	<array/>
+          +	<array>
+          +		<string>$(APP_GROUP_SIDESTORE)</string>
+          +		<string>$(APP_GROUP_ALTSTORE)</string>
+          +	</array>
+           </dict>
+           </plist>
+          diff --git a/LaunchAppExtension/LaunchAppExtension.entitlements b/LaunchAppExtension/LaunchAppExtension.entitlements
+          --- a/LaunchAppExtension/LaunchAppExtension.entitlements
+          +++ b/LaunchAppExtension/LaunchAppExtension.entitlements
+          @@ -3,6 +3,9 @@
+           <plist version="1.0">
+           <dict>
+           	<key>com.apple.security.application-groups</key>
+          -	<array/>
+          +	<array>
+          +		<string>$(APP_GROUP_SIDESTORE)</string>
+          +		<string>$(APP_GROUP_ALTSTORE)</string>
+          +	</array>
+           </dict>
+           </plist>
+          diff --git a/entitlements.xml b/entitlements.xml
+          --- a/entitlements.xml
+          +++ b/entitlements.xml
+          @@ -22,8 +22,8 @@
+           	<string>$(DEVELOPMENT_TEAM)</string>
+           	<key>com.apple.security.application-groups</key>
+           	<array>
+          -		<string>group.com.SideStore.SideStore.2V7F92VA47</string>
+          -		<string>group.com.rileytestut.AltStore.2V7F92VA47</string>
+          +		<string>$(APP_GROUP_SIDESTORE)</string>
+          +		<string>$(APP_GROUP_ALTSTORE)</string>
+           	</array>
+           	<key>get-task-allow</key>
+           	<true/>
+          APPGROUP_PATCH_EOF
+            git apply --check /tmp/appgroup-entitlements.patch \
+              || { echo "FATAL: app-group patch no longer applies â€” upstream moved the files; re-generate it (kit README, Upgrading section)"; exit 1; }
+            git apply /tmp/appgroup-entitlements.patch
+            echo "app-group entitlements patch applied"
+          else
+            echo "FATAL: entitlements in an unrecognized state (no hardcoded upstream-team groups, no variables) â€” re-do the patch (kit README)"; exit 1
+          fi
+      - name: Build ad-hoc-signed archive (no Apple Developer account needed)
+        script: |
+          set -o pipefail
+          # Log to a file so failures can be tailed in full below: xcodebuild's
+          # own error output is far longer than what any pretty printer shows.
+          # GitHub runs this with bash -e, so the exit code is captured with
+          # `|| status=$?` â€” a bare failing command would abort before the
+          # tail code below could run.
+          #
+          # Signing is AD-HOC (identity "-"), not disabled. A build with
+          # CODE_SIGNING_ALLOWED=NO produces a binary with no entitlements
+          # at all; a sideload store reads entitlements from the IPA's code
+          # signature, finds none, and provisions no app groups â€” so the
+          # app-group defaults suites resolve to "Unknown" in every process
+          # and the UI and the guest launcher end up writing/reading
+          # different private domains (the certificate import "works" in
+          # Settings but the launch gate never sees it). Ad-hoc signing
+          # embeds the entitlements from the patched .entitlements files;
+          # the store re-signs over them with its own profile, keeping the
+          # app groups the runtime probes.
+          status=0
+          xcodebuild clean archive \
+            -project "LiveContainer.xcodeproj" \
+            -scheme "LiveContainer" \
+            -configuration Release \
+            -archivePath $PWD/build/FlekDeck.xcarchive \
+            -destination "generic/platform=iOS" \
+            CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            > build.log 2>&1 || status=$?
+          # Pretty-print the log tail for the web UI (xcbeautify ships on the
+          # xcode-27 image; fall back through xcpretty to a plain cat).
+          if command -v xcbeautify >/dev/null 2>&1; then
+            tail -n 400 build.log | xcbeautify || tail -n 400 build.log
+          elif command -v xcpretty >/dev/null 2>&1; then
+            tail -n 400 build.log | xcpretty || tail -n 400 build.log
+          else
+            tail -n 400 build.log
+          fi
+          if [ "$status" -ne 0 ]; then
+            echo "=== xcodebuild failed (exit $status) â€” last 120 lines of build.log ==="
+            tail -n 120 build.log
+            exit 1
+          fi
+          test -d build/FlekDeck.xcarchive/Products/Applications/FlekDeck.app \
+            || { echo "archive missing FlekDeck.app â€” build failed"; exit 1; }
+      - name: Sign IPA entitlements in a store-readable form (ldid)
+        script: |
+          set -eu
+          # The sideload store reads an app's entitlements from the code
+          # signature of the IPA (XML plist in the entitlements slot) to decide
+          # which entitlements â€” including app groups â€” to provision with your
+          # Apple ID. What xcodebuild's own ad-hoc pass leaves in that slot is
+          # not reliably the form the store parses: an entitlements blob the
+          # store cannot decode reads as "the app asks for nothing", the store
+          # then re-signs with no application-groups at all, and every
+          # app-group defaults suite resolves to "Unknown" â€” the certificate
+          # import appears to work, but the guest-launch gate never sees it.
+          # This pass re-signs every entitlement-bearing binary with ldid,
+          # which writes exactly the XML plist the store parses. The store
+          # re-signs over these at install; what matters is that it can READ
+          # them, and that they ask for the groups its runtime probes.
+          brew install ldid
+          cd build/FlekDeck.xcarchive/Products/Applications
+          APP=FlekDeck.app
+          # The full entitlement set the app asks for, as a plain XML plist:
+          # the store groups (SideStore/AltStore append your Apple ID's team
+          # suffix at install, producing exactly the group.com.SideStore.
+          # SideStore.<team> the runtime probes), the keychain access groups
+          # (the 128 com.kdt.livecontainer.shared* groups FlekDeck's guest
+          # containers share keychain items under â€” SecItem.m's hooks and the
+          # diagnostics "keychain-access-groups Correct" row read them from
+          # exactly here), the team identifier, and get-task-allow. The
+          # AppIdentifierPrefix form â€” no team prefix baked in â€” is what
+          # upstream ships in every entitlements file and what both signers
+          # rewrite to <TeamID>.<suffix> at install (SideSign
+          # CodeSignerAPI.swift / AltStore ALTSigner.mm do precisely this).
+          # ldid -S REPLACES the whole entitlements dict, so this plist must
+          # carry everything the app means to keep â€” the v4 revision embedded
+          # the groups alone and the installed app then declared no keychain
+          # groups at all, which is exactly the red
+          # "keychain-access-groups Correct: No" row on the diagnostics page.
+          cat > /tmp/groups.plist <<'GROUPS_PLIST_EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+          	<key>com.apple.developer.kernel.increased-memory-limit</key>
+          	<true/>
+          	<key>com.apple.developer.team-identifier</key>
+          	<string>$(DEVELOPMENT_TEAM)</string>
+          	<key>com.apple.security.application-groups</key>
+          	<array>
+          		<string>group.com.SideStore.SideStore</string>
+          		<string>group.com.rileytestut.AltStore</string>
+          	</array>
+          	<key>get-task-allow</key>
+          	<true/>
+          	<key>keychain-access-groups</key>
+          	<array>
+          GROUPS_PLIST_EOF
+          for i in $(seq 0 127); do
+            if [ "$i" = 0 ]; then
+              echo "		<string>\$(AppIdentifierPrefix)com.kdt.livecontainer.shared</string>" >> /tmp/groups.plist
+            else
+              echo "		<string>\$(AppIdentifierPrefix)com.kdt.livecontainer.shared.$i</string>" >> /tmp/groups.plist
+            fi
+          done
+          cat >> /tmp/groups.plist <<'GROUPS_PLIST_EOF'
+          	</array>
+          </dict>
+          </plist>
+          GROUPS_PLIST_EOF
+          # The app binary and every appex that shares the group: LiveProcess
+          # (guest launcher), WidgetExtension, ShareExtension,
+          # LaunchAppExtension. LoopbackVPN asks for a network-extension
+          # entitlement a free Apple ID cannot be granted, so it keeps its own
+          # entitlements â€” the store drops that key when signing and the
+          # built-in VPN falls back to LocalDevVPN, as designed.
+          ldid -S/tmp/groups.plist "$APP/FlekDeck"
+          for appex in LiveProcess WidgetExtension ShareExtension LaunchAppExtension; do
+            BIN="$APP/PlugIns/$appex.appex/$appex"
+            test -f "$BIN" || { echo "FATAL: $BIN missing â€” extension layout changed; update the sign step"; exit 1; }
+            ldid -S/tmp/groups.plist "$BIN"
+          done
+          cat > /tmp/vpn.plist <<'VPN_PLIST_EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+          	<key>com.apple.developer.networking.networkextension</key>
+          	<array>
+          		<string>packet-tunnel-provider</string>
+          	</array>
+          </dict>
+          </plist>
+          VPN_PLIST_EOF
+          VPN_BIN="$APP/PlugIns/LoopbackVPN.appex/LoopbackVPN"
+          test -f "$VPN_BIN" || { echo "FATAL: $VPN_BIN missing â€” extension layout changed; update the sign step"; exit 1; }
+          ldid -S/tmp/vpn.plist "$VPN_BIN"
+          # Frameworks and dylibs carry no entitlements of their own; ldid
+          # signs them ad-hoc so the store accepts the bundle. -perm -111 is
+          # the portable "any execute bit" form (GNU and BSD find agree).
+          find "$APP" -name '*.framework' -type d | while read -r fw; do
+            BIN=$(find "$fw" -type f -perm -111 2>/dev/null | head -1)
+            test -z "$BIN" || ldid -S "$BIN"
+          done || true
+          for dy in $(find "$APP" -name '*.dylib' -type f); do
+            ldid -S "$dy"
+          done
+          # Self-verification: decode the entitlements slot ourselves and
+          # require the full v5 set to be present as literal XML, so a silent
+          # regression in the sign step fails the build instead of shipping
+          # an IPA the store reads as "asks for nothing" â€” or one that asks
+          # for no keychain groups, which is the v4 red row.
+          check() {
+            BIN="$1"
+            OUT=$(ldid -e "$BIN" 2>/dev/null || true)
+            if ! printf '%s' "$OUT" | grep -q 'com.apple.security.application-groups'; then
+              echo "FATAL: $BIN entitlements slot carries no application-groups"; exit 1
+            fi
+            printf '%s' "$OUT" | grep -q 'group.com.SideStore.SideStore' \
+              || { echo "FATAL: $BIN entitlements miss the SideStore group"; exit 1; }
+            if ! printf '%s' "$OUT" | grep -q 'keychain-access-groups'; then
+              echo "FATAL: $BIN entitlements slot carries no keychain-access-groups"; exit 1
+            fi
+            # every shared group, base and .1-.127, exactly what the runtime
+            # (SecItem.m hooks, the diagnostics row) requires after the store
+            # prefixes them with the team
+            MISSING=$(printf '%s' "$OUT" | grep -c 'com.kdt.livecontainer.shared' || true)
+            if [ "${MISSING:-0}" -lt 128 ]; then
+              echo "FATAL: $BIN entitlements carry only $MISSING/128 keychain groups"; exit 1
+            fi
+            printf '%s' "$OUT" | grep -q 'get-task-allow' \
+              || { echo "FATAL: $BIN entitlements miss get-task-allow"; exit 1; }
+          }
+          check "$APP/FlekDeck"
+          for appex in LiveProcess WidgetExtension ShareExtension LaunchAppExtension; do
+            check "$APP/PlugIns/$appex.appex/$appex"
+          done
+          echo "--- app entitlements as signed (ldid) ---"
+          ldid -e "$APP/FlekDeck"
+          echo "--- verification passed: all group-bearing binaries ask for the store groups AND the 128 keychain groups ---"
+      - name: Package IPA (ldid-signed, store re-signs it on install)
+        script: |
+          mkdir -p build/Payload
+          cp -R build/FlekDeck.xcarchive/Products/Applications/FlekDeck.app build/Payload/
+          # Stamp the kit revision into the app version so a build can be told
+          # apart from an older one at a glance: iOS Settings > FlekDeck (or any
+          # About line) shows 0.3.0+cert5 only on a build carrying the v5
+          # keychain-entitlements fix. The same stamp is echoed into the
+          # run log, so the run log says which revision a build is.
+          BUILD_STAMP="+cert5"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' build/Payload/FlekDeck.app/Info.plist)$BUILD_STAMP" build/Payload/FlekDeck.app/Info.plist
+          echo "built with kit revision v5: certificate callback + app-group entitlements + keychain-access-groups in the store-readable ldid entitlements â€” version stamp $BUILD_STAMP"
+          cd build
+          zip -qry FlekDeck-freejit-ldid.ipa Payload -x "._*" ".DS_Store" "__MACOSX*"
+          ls -lh FlekDeck-freejit-ldid.ipa
+    artifacts:
+      - build/FlekDeck-freejit-ldid.ipa
+      - build.log
