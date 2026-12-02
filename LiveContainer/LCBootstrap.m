@@ -251,22 +251,8 @@ static void LCWatchForJITHelperDone(void) {
 }
 
 static NSString *enableJITWithStikJIT(NSString *docPath) {
-    // Built-in JIT is a Premium feature: the app says how long Premium lasts,
-    // or that it has just confirmed it for this launch. The app asks the same
-    // before a launch from the home screen, but not every launch starts
-    // there — a link opened in another guest leads straight here. Ahead of
-    // everything else, so that a launch that is refused sets nothing up and
-    // is told why, whatever else it lacks.
-    {
-        NSUserDefaults *shared = NSUserDefaults.lcSharedDefaults;
-        NSTimeInterval clock = NSDate.date.timeIntervalSince1970;
-        // The latest the clock has been seen at stands in for one wound back.
-        NSTimeInterval now = MAX(clock, [shared doubleForKey:@"FSAccessClockHighWaterMark"]);
-        BOOL justConfirmed = fabs(clock - [shared doubleForKey:@"FlekPremiumConfirmedAt"]) < 60;
-        if (!justConfirmed && [shared doubleForKey:@"FlekPremiumUntil"] <= now) {
-            return @"FlekJIT needs Premium. Open FlekDeck to renew Premium, or choose StikDebug in Settings › JIT, which is free.";
-        }
-    }
+    // Built-in JIT is a Premium feature upstream; this fork build removes the
+    // subscription gate so the built-in enabler works without Premium.
 
     __block NSError *error;
     NSExtension *ext = [NSExtension extensionWithIdentifier:LCSharedUtils.liveProcessBundleIdentifier error:&error];

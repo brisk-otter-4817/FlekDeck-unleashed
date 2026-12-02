@@ -52,8 +52,9 @@ struct FlekBuiltInJITSection: View {
     /// this reads a file.
     @State private var pairingMadeOnDevice = false
     /// By what is kept, from the start, so that the steps are not preceded by
-    /// a glimpse of the offer.
-    @State private var isPremium = FlekPremium.isActive
+    /// a glimpse of the offer. Always true in this fork build: built-in JIT
+    /// is free here.
+    @State private var isPremium = true
     /// While the server is asked about Premium.
     @State private var isCheckingPremium = false
     @State private var showsPremiumSheet = false
@@ -146,7 +147,7 @@ struct FlekBuiltInJITSection: View {
                 // be applied to every row, and so run once per row.
                 .onAppear {
                     pairingMadeOnDevice = FlekBuiltInJIT.isPairingFileMadeOnDevice
-                    isPremium = FlekPremium.isActive
+                    isPremium = true
                     if readiness == .unchecked, readyAt > 0, pairingFileFound {
                         readiness = .ready
                     }
@@ -304,28 +305,12 @@ struct FlekBuiltInJITSection: View {
         .padding(.vertical, 2)
     }
 
-    /// Runs `proceed` once Premium is settled, with the server where nothing
-    /// kept says yes: it may have been got a moment ago. Without Premium the
-    /// offer takes the steps' place, and says how to get it.
+    /// Runs `proceed` once Premium is settled — which in this fork build it
+    /// always is: built-in JIT is free here, so no confirmation is asked for
+    /// and nothing takes the steps' place.
     private func withPremium(_ proceed: @escaping () -> Void) {
-        guard !isCheckingPremium else {
-            return
-        }
-        isCheckingPremium = true
-        Task {
-            let answer = await FlekPremium.confirm()
-            isCheckingPremium = false
-            switch answer {
-            case .active:
-                isPremium = true
-                proceed()
-            case .inactive:
-                isPremium = false
-                showsPremiumSheet = true
-            case .unconfirmed:
-                show("lc.flek.jit.premium.unconfirmed".loc)
-            }
-        }
+        isPremium = true
+        proceed()
     }
 
     // MARK: 1. Pairing file
@@ -493,16 +478,10 @@ struct FlekBuiltInJITSection: View {
         }
     }
 
-    /// What is kept about Premium, and the server's word where that says no,
-    /// unless nothing here could be used with it either.
+    /// What is kept about Premium — always active in this fork build, where
+    /// built-in JIT is free, so the server is never asked from here.
     private func refreshPremium() async {
-        isPremium = FlekPremium.isActive
-        guard !isPremium, FlekBuiltInJIT.blocker == nil else {
-            return
-        }
-        if await FlekPremium.refresh() == true {
-            isPremium = true
-        }
+        isPremium = true
     }
 
     /// A pairing file is a property list whatever it is called; iloader and

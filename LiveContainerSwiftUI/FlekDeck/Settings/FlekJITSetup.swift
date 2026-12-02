@@ -277,9 +277,8 @@ enum FlekJITSetup {
         }
         // Only of a setup there is: one never started is still the invitation
         // to start, and what that takes is said where it is started.
-        if !FlekPremium.isActive {
-            return .needsPremium
-        }
+        // (Upstream returns .needsPremium without Premium; this fork build
+        // treats built-in JIT as free.)
         let steps = [
             hasFile,
             // Another app's VPN where FlekDeck has none, and not to be seen.
@@ -323,8 +322,10 @@ enum FlekJITSetup {
         if let blocker = FlekBuiltInJIT.blocker {
             throw NotReady(message: blocker)
         }
-        // Ahead of the setup: without Premium there is none to send anyone to.
-        try await ensurePremium()
+        // Premium gate removed in this fork build: built-in JIT is free here.
+        // Still publish the (empty) state so a guest starting on its own has
+        // whatever the app group holds, as upstream does.
+        FlekPremium.publish()
         // Another FlekDeck uses the primary one's pairing file, which it
         // cannot see.
         if DataManager.shared.model.multiLCStatus == 0, !FlekBuiltInJIT.hasPairingFile {
@@ -378,20 +379,7 @@ enum FlekJITSetup {
         NotReady(message: key.loc, messageWhileWaiting: "\(key).waiting".loc)
     }
 
-    /// Built-in JIT is used with Premium only, at every launch and not just
-    /// while it is being set up: Premium bought for a day would otherwise set
-    /// up JIT for good.
-    @MainActor
-    private static func ensurePremium() async throws {
-        // What a guest goes by where it starts without this having been asked.
-        FlekPremium.publish()
-        switch await FlekPremium.confirm() {
-        case .active:
-            FlekPremium.noteConfirmedForLaunch()
-        case .inactive:
-            throw NotReady(title: "lc.flek.jit.premium.title".loc, message: "lc.flek.jit.premium.needed".loc)
-        case .unconfirmed:
-            throw NotReady(title: "lc.flek.jit.premium.title".loc, message: "lc.flek.jit.premium.unconfirmed".loc)
-        }
-    }
+    // ensurePremium() was removed by the free-JIT fork patch: the built-in
+    // enabler no longer requires Premium in this build. The enum case
+    // Standing.needsPremium is kept so FlekGeneralView still compiles.
 }
